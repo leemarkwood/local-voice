@@ -1,0 +1,21 @@
+{
+  "name": "local-voice",
+  "owner": {
+    "name": "leemarkwood",
+    "url": "https://github.com/leemarkwood"
+  },
+  "metadata": {
+    "description": "Hands-free, fully local voice conversations for Claude Code",
+    "version": "0.2.0"
+  },
+  "plugins": [
+    {
+      "name": "local-voice",
+      "source": "./",
+      "description": "Speak and listen with Claude Code: macOS speech + on-device Whisper. No cloud, no API keys.",
+      "version": "0.2.0",
+      "keywords": ["voice", "speech", "whisper", "mcp", "macos"],
+      "category": "productivity"
+    }
+  ]
+}

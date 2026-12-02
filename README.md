@@ -1,4 +1,4 @@
-# claude-voice
+# local-voice
 
 **Hands-free voice conversations with Claude Code, running entirely on your Mac.**
 
@@ -38,17 +38,39 @@ by [VoiceMode](https://github.com/mbailey/voicemode).
 
 ## Install
 
+### As a Claude Code plugin (recommended)
+
+Inside Claude Code, run:
+
+```
+/plugin marketplace add leemarkwood/local-voice
+/plugin install local-voice@local-voice
+```
+
+Or from a terminal:
+
 ```bash
-git clone https://github.com/leemarkwood/claude-voice.git ~/claude-voice
+claude plugin marketplace add leemarkwood/local-voice && claude plugin install local-voice@local-voice
+```
+
+This adds the `voice` MCP server and the `/converse` command (also available as `/local-voice:converse`).
+To update later, run `claude plugin update local-voice@local-voice`.
+
+### Manually
+
+```bash
+git clone https://github.com/leemarkwood/local-voice.git ~/local-voice
 ```
 
 ```bash
-claude mcp add --scope user voice -- uv run --script ~/claude-voice/voice_server.py
+claude mcp add --scope user voice -- uv run --script ~/local-voice/voice_server.py
 ```
 
 ```bash
-mkdir -p ~/.claude/commands && cp ~/claude-voice/commands/converse.md ~/.claude/commands/
+mkdir -p ~/.claude/commands && cp ~/local-voice/commands/converse.md ~/.claude/commands/
 ```
+
+### Then
 
 Start a **new** Claude Code session and type `/converse`. The first time, macOS asks for microphone
 access for the app running Claude Code (Terminal, iTerm, the Claude app, …). Allow it.
@@ -71,10 +93,17 @@ speaks without listening, which is useful for "I'm starting the build now" updat
 
 ## Settings
 
-Set these as environment variables when adding the server, for example:
+These are environment variables. **With the plugin**, add them to the `env` block of
+`~/.claude/settings.json` and start a new session:
+
+```json
+{ "env": { "VOICE_TTS_VOICE": "Samantha", "VOICE_SILENCE_MS": "2000" } }
+```
+
+**With a manual install**, pass them when adding the server:
 
 ```bash
-claude mcp add --scope user voice -e VOICE_TTS_VOICE=Samantha -e VOICE_SILENCE_MS=2000 -- uv run --script ~/claude-voice/voice_server.py
+claude mcp add --scope user voice -e VOICE_TTS_VOICE=Samantha -e VOICE_SILENCE_MS=2000 -- uv run --script ~/local-voice/voice_server.py
 ```
 
 | Variable | Default | What it does |
@@ -98,9 +127,9 @@ System Settings → Accessibility → Spoken Content → System voice → Manage
   Claude Code, and that the right input device is selected in System Settings → Sound.
 - **It cuts me off.** Raise `VOICE_SILENCE_MS` (try `2500`).
 - **It keeps listening after I stop.** Background noise is being read as speech. Use a headset or move somewhere quieter.
-- **`voice` shows "Failed to connect".** Run `claude mcp get voice` and check that the path to
+- **`voice` shows "Failed to connect".** Run `claude mcp list` and check that the path to
   `voice_server.py` is correct. Start the server by hand to see errors:
-  `uv run --script ~/claude-voice/voice_server.py`.
+  `uv run --script ~/local-voice/voice_server.py`.
 
 ## Limitations and ideas
 
