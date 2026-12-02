@@ -22,12 +22,14 @@ by [VoiceMode](https://github.com/mbailey/voicemode).
 
 - **Fully local and private.** Speech recognition runs on-device with
   [Whisper](https://github.com/openai/whisper) on Apple Silicon (via [MLX](https://github.com/ml-explore/mlx)).
-  Speech uses the built-in macOS voices. No audio or text goes to any cloud speech service and no API keys are needed.
+  Speech uses [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), a natural-sounding neural voice that also
+  runs on your Mac. No audio or text goes to any cloud speech service and no API keys are needed.
 - **Natural turn-taking.** A chime tells you it's listening; a short pause ends your turn.
 - **`/converse` command** that puts Claude Code into voice mode: short spoken replies, progress
   updates before long tasks, and spoken questions when it needs a decision.
 - **Zero setup for dependencies.** [`uv`](https://docs.astral.sh/uv/) installs everything on first run,
-  and the Whisper model (about 1.6 GB) downloads automatically.
+  and the Whisper (about 500 MB) and Kokoro (about 340 MB) models download automatically on first run.
+  Until Kokoro is ready, it speaks with the built-in macOS voice.
 
 ## Requirements
 
@@ -108,8 +110,10 @@ claude mcp add --scope user voice -e VOICE_TTS_VOICE=Samantha -e VOICE_SILENCE_M
 
 | Variable | Default | What it does |
 |---|---|---|
-| `VOICE_TTS_VOICE` | `Daniel` | macOS voice. Run `say -v '?'` to list them |
-| `VOICE_TTS_RATE` | `190` | Speaking rate in words per minute |
+| `VOICE_TTS_ENGINE` | `kokoro` | `kokoro` (natural neural voice) or `say` (built-in macOS voices) |
+| `VOICE_TTS_VOICE` | `af_heart` / `Daniel` | Voice for the engine. Kokoro: `af_heart`, `af_bella`, `bf_emma`, `bf_isabella`, `am_michael`, `bm_george`, … (`a` = US, `b` = UK, `f`/`m` = female/male). macOS: run `say -v '?'` |
+| `VOICE_TTS_SPEED` | `1.0` | Kokoro speaking speed (0.5–2.0) |
+| `VOICE_TTS_RATE` | `175` | macOS `say` speaking rate in words per minute |
 | `VOICE_SILENCE_MS` | `1000` | How long a pause ends your turn (ms). `700` feels snappy |
 | `VOICE_START_TIMEOUT_S` | `20` | How long to wait for you to start talking |
 | `VOICE_MAX_LISTEN_S` | `120` | Longest single reply (seconds) |
@@ -121,7 +125,7 @@ claude mcp add --scope user voice -e VOICE_TTS_VOICE=Samantha -e VOICE_SILENCE_M
 | `VOICE_MIC_IDLE_S` | `60` | How long the mic stays open between turns (see below) |
 | `VOICE_CHIME` | `tone` | Sound when listening starts: `tone`, a sound file path, or `off` |
 
-**Better voices:** the "Premium" and "Enhanced" macOS voices sound far more natural. Download them in
+**Using the macOS voices instead:** set `VOICE_TTS_ENGINE=say`. The "Premium" and "Enhanced" macOS voices sound far more natural than the standard ones. Download them in
 System Settings → Accessibility → Spoken Content → System voice → Manage Voices, then set
 `VOICE_TTS_VOICE` to the voice's name.
 
@@ -134,6 +138,9 @@ System Settings → Accessibility → Spoken Content → System voice → Manage
   `mlx-community/whisper-large-v3-turbo` model.
 - **It says your microphone seems muted.** The mic is sending pure silence: check the mute button
   on your headset, or System Settings → Sound → Input.
+- **Bluetooth headsets sound like a phone call while voice mode is on.** macOS switches Bluetooth
+  headphones to a low-quality call mode whenever their mic is in use. For full quality, set
+  `VOICE_INPUT_DEVICE` to another mic (e.g. `MacBook`), or connect the headset by cable or USB dongle.
 - **Wireless or USB gaming headsets** switch into a lower-quality "chat" mode when a mic is opened.
   local-voice opens the mic before it speaks and keeps it open between turns, so this switch doesn't
   swallow the chime or your first words. While it's open you'll see the orange mic indicator, and it
@@ -148,7 +155,7 @@ System Settings → Accessibility → Spoken Content → System voice → Manage
 - macOS on Apple Silicon only, for now.
 - You can't interrupt Claude while it's speaking yet.
 
-Ideas: neural voices (Kokoro, OpenAI, ElevenLabs), barge-in, push-to-talk, choosing the mic, and
+Ideas: cloud voices (OpenAI, ElevenLabs), barge-in, push-to-talk, choosing the mic, and
 Linux/Windows support. Pull requests are welcome.
 
 ## License

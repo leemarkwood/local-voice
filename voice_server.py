@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11,<3.13"
-# dependencies = ["mcp>=1.2,<2", "sounddevice", "numpy", "mlx-whisper", "webrtcvad-wheels"]
+# dependencies = ["mcp>=1.2,<2", "sounddevice", "numpy", "mlx-whisper", "webrtcvad-wheels", "kokoro-onnx"]
 # ///
 """Local voice MCP server for Claude Code.
 
@@ -29,8 +29,15 @@ import webrtcvad
 from mcp.server.fastmcp import FastMCP
 
 # ---- settings (override with env vars) --------------------------------------
-VOICE = os.environ.get("VOICE_TTS_VOICE", "Daniel")          # `say -v '?'` lists voices
-RATE = int(os.environ.get("VOICE_TTS_RATE", "190"))           # words per minute
+ENGINE = os.environ.get("VOICE_TTS_ENGINE", "kokoro").lower()  # "kokoro" (natural, local) or "say" (macOS)
+VOICE = os.environ.get("VOICE_TTS_VOICE", "")                 # Kokoro voice id (e.g. bf_isabella) or macOS voice name
+SAY_VOICE_DEFAULT = "Daniel"
+KOKORO_VOICE_DEFAULT = "af_heart"
+SPEED = float(os.environ.get("VOICE_TTS_SPEED", "1.0"))       # Kokoro speed, 0.5 .. 2.0
+RATE = int(os.environ.get("VOICE_TTS_RATE", "175"))           # macOS `say` words per minute
+KOKORO_DIR = os.path.expanduser(os.environ.get("VOICE_KOKORO_DIR", "~/.cache/local-voice"))
+KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
+KOKORO_FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
 STT_MODEL = os.environ.get("VOICE_STT_MODEL", "mlx-community/whisper-small.en-mlx")
 STT_PROMPT = os.environ.get("VOICE_STT_PROMPT", "")           # words to expect, e.g. "Laravel, php artisan"
 SILENCE_MS = int(os.environ.get("VOICE_SILENCE_MS", "1000"))  # pause that ends your turn
@@ -87,8 +94,87 @@ def transcribe(audio: np.ndarray) -> str:
 
 
 # ---- text-to-speech ---------------------------------------------------------
+_kokoro = None
+_kokoro_ready = threading.Event()
+
+
+def _load_kokoro():
+    """Download Kokoro's model files once (about 337 MB) and load them.
+    Until this finishes, speech falls back to macOS `say`."""
+    global _kokoro
+    try:
+        import urllib.request
+        from kokoro_onnx import Kokoro
+        os.makedirs(KOKORO_DIR, exist_ok=True)
+        for name in KOKORO_FILES:
+            path = os.path.join(KOKORO_DIR, name)
+            if not os.path.exists(path):
+                log("downloading", name, "...")
+                urllib.request.urlretrieve(KOKORO_URL + name, path + ".part")
+                os.replace(path + ".part", path)
+        _kokoro = Kokoro(*(os.path.join(KOKORO_DIR, n) for n in KOKORO_FILES))
+        _kokoro.create("Ready.", voice=KOKORO_VOICE_DEFAULT, speed=1.0, lang="en-us")  # warm up
+        log("kokoro ready")
+    except Exception as e:
+        log("kokoro unavailable, using macOS say:", e)
+    finally:
+        _kokoro_ready.set()
+
+
+def _kokoro_voice(voice: str | None) -> str | None:
+    """The Kokoro voice to use, or None if Kokoro isn't usable for this request."""
+    if ENGINE != "kokoro" or _kokoro is None:
+        return None
+    voices = _kokoro.get_voices()
+    for v in (voice, VOICE, KOKORO_VOICE_DEFAULT):
+        if v and v in voices:
+            return v
+    return None
+
+
+def _sentences(text: str) -> list[str]:
+    import re
+    parts = re.split(r"(?<=[.!?;:])\s+", text.strip())
+    return [p for p in parts if p]
+
+
+def _speak_kokoro(text: str, voice: str):
+    """Generate sentence by sentence and start playing as soon as the first is ready."""
+    lang = "en-gb" if voice.startswith("b") else "en-us"
+    chunks: queue.Queue = queue.Queue()
+
+    def produce():
+        try:
+            for sentence in _sentences(text):
+                samples, sr = _kokoro.create(sentence, voice=voice, speed=SPEED, lang=lang)
+                chunks.put((samples.astype(np.float32), sr))
+        finally:
+            chunks.put(None)
+
+    threading.Thread(target=produce, daemon=True).start()
+    stream = None
+    try:
+        while (item := chunks.get()) is not None:
+            samples, sr = item
+            if stream is None:
+                stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32")
+                stream.start()
+            stream.write(np.concatenate([samples, np.zeros(int(sr * 0.12), np.float32)]))  # short gap
+    finally:
+        if stream is not None:
+            stream.stop()
+            stream.close()
+
+
 def speak(text: str, voice: str | None = None, rate: int | None = None):
-    subprocess.run(["say", "-v", voice or VOICE, "-r", str(rate or RATE), text],
+    kvoice = _kokoro_voice(voice)
+    if kvoice:
+        try:
+            return _speak_kokoro(text, kvoice)
+        except Exception as e:
+            log("kokoro failed, falling back to say:", e)
+    say_voice = voice if voice and "_" not in voice else (VOICE if VOICE and "_" not in VOICE else SAY_VOICE_DEFAULT)
+    subprocess.run(["say", "-v", say_voice, "-r", str(rate or RATE), text],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
@@ -298,16 +384,23 @@ async def converse(message: str, wait_for_response: bool = True,
             return "(no response: the user didn't say anything)"
         text = await loop.run_in_executor(None, transcribe, audio)
         log("heard:", text)
-        return f"User said: {text}" if text else "(no response: speech was not understood)"
+        if not any(ch.isalnum() for ch in text):  # e.g. "!" or "..." from a cough or breath
+            return "(no response: speech was not understood)"
+        return f"User said: {text}"
 
 
 @mcp.tool()
 async def list_voices() -> str:
-    """List the macOS voices available for `converse(voice=...)`."""
+    """List the voices available for `converse(voice=...)`."""
+    if ENGINE == "kokoro" and _kokoro is not None:
+        return ("Kokoro voices (a = US, b = UK, f = female, m = male):\n"
+                + ", ".join(v for v in _kokoro.get_voices() if v[:1] in "ab"))
     out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout
     return "\n".join(l for l in out.splitlines() if "en_" in l)
 
 
 if __name__ == "__main__":
     threading.Thread(target=_warm_whisper, daemon=True).start()
+    if ENGINE == "kokoro":
+        threading.Thread(target=_load_kokoro, daemon=True).start()
     mcp.run()
