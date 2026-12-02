@@ -1,0 +1,116 @@
+# claude-voice
+
+**Hands-free voice conversations with Claude Code, running entirely on your Mac.**
+
+Claude speaks to you, listens for your reply, and keeps the conversation going while it works:
+it tells you what it's about to do, does it, reads back what it did, and waits for your answer.
+
+```
+You:    /converse
+Claude: 🔊 "Hi, what are we working on?"          *chime*
+You:    🎙 "Add a dark mode toggle to the settings page."
+Claude: 🔊 "On it. I'll update the settings component and the theme file."
+        …edits files, runs tests…
+Claude: 🔊 "Done. The toggle is in, and all 42 tests pass. Want me to commit it?"
+You:    🎙 "Yes, then stop voice mode."
+```
+
+It's a small local [MCP](https://modelcontextprotocol.io) server (about 170 lines of Python) inspired
+by [VoiceMode](https://github.com/mbailey/voicemode).
+
+## Features
+
+- **Fully local and private.** Speech recognition runs on-device with
+  [Whisper](https://github.com/openai/whisper) on Apple Silicon (via [MLX](https://github.com/ml-explore/mlx)).
+  Speech uses the built-in macOS voices. No audio or text goes to any cloud speech service and no API keys are needed.
+- **Natural turn-taking.** A chime tells you it's listening; a short pause ends your turn.
+- **`/converse` command** that puts Claude Code into voice mode: short spoken replies, progress
+  updates before long tasks, and spoken questions when it needs a decision.
+- **Zero setup for dependencies.** [`uv`](https://docs.astral.sh/uv/) installs everything on first run,
+  and the Whisper model (about 1.6 GB) downloads automatically.
+
+## Requirements
+
+- macOS on Apple Silicon (M1 or later)
+- [Claude Code](https://claude.com/claude-code)
+- [`uv`](https://docs.astral.sh/uv/): `brew install uv`
+- A microphone (a headset works best, so Claude doesn't hear itself)
+
+## Install
+
+```bash
+git clone https://github.com/leemarkwood/claude-voice.git ~/claude-voice
+```
+
+```bash
+claude mcp add --scope user voice -- uv run --script ~/claude-voice/voice_server.py
+```
+
+```bash
+mkdir -p ~/.claude/commands && cp ~/claude-voice/commands/converse.md ~/.claude/commands/
+```
+
+Start a **new** Claude Code session and type `/converse`. The first time, macOS asks for microphone
+access for the app running Claude Code (Terminal, iTerm, the Claude app, …). Allow it.
+
+> The first reply of each session can take a few seconds while Whisper loads.
+
+To stop, say **"stop voice mode"** or **"goodbye"**.
+
+## How it works
+
+The server exposes one main tool to Claude:
+
+| Tool | What it does |
+|---|---|
+| `converse(message, wait_for_response=true, listen_duration_max, voice)` | Speaks `message`, plays a chime, records until you pause, transcribes, and returns what you said |
+| `list_voices()` | Lists the English macOS voices you can use |
+
+Claude treats whatever `converse` returns as your next message. With `wait_for_response=false`, it
+speaks without listening, which is useful for "I'm starting the build now" updates.
+
+## Settings
+
+Set these as environment variables when adding the server, for example:
+
+```bash
+claude mcp add --scope user voice -e VOICE_TTS_VOICE=Samantha -e VOICE_SILENCE_MS=2000 -- uv run --script ~/claude-voice/voice_server.py
+```
+
+| Variable | Default | What it does |
+|---|---|---|
+| `VOICE_TTS_VOICE` | `Daniel` | macOS voice. Run `say -v '?'` to list them |
+| `VOICE_TTS_RATE` | `190` | Speaking rate in words per minute |
+| `VOICE_SILENCE_MS` | `1500` | How long a pause ends your turn (ms) |
+| `VOICE_START_TIMEOUT_S` | `20` | How long to wait for you to start talking |
+| `VOICE_MAX_LISTEN_S` | `120` | Longest single reply (seconds) |
+| `VOICE_STT_MODEL` | `mlx-community/whisper-large-v3-turbo` | Whisper model. `mlx-community/whisper-small-mlx` is faster but less accurate |
+| `VOICE_LANGUAGE` | `en` | Language you speak |
+| `VOICE_CHIME` | `/System/Library/Sounds/Tink.aiff` | Sound played when listening starts (empty to turn off) |
+
+**Better voices:** the "Premium" and "Enhanced" macOS voices sound far more natural. Download them in
+System Settings → Accessibility → Spoken Content → System voice → Manage Voices, then set
+`VOICE_TTS_VOICE` to the voice's name.
+
+## Troubleshooting
+
+- **It doesn't hear me.** Check System Settings → Privacy & Security → Microphone for the app running
+  Claude Code, and that the right input device is selected in System Settings → Sound.
+- **It cuts me off.** Raise `VOICE_SILENCE_MS` (try `2500`).
+- **It keeps listening after I stop.** Background noise is being read as speech. Use a headset or move somewhere quieter.
+- **`voice` shows "Failed to connect".** Run `claude mcp get voice` and check that the path to
+  `voice_server.py` is correct. Start the server by hand to see errors:
+  `uv run --script ~/claude-voice/voice_server.py`.
+
+## Limitations and ideas
+
+- macOS on Apple Silicon only, for now.
+- You can't interrupt Claude while it's speaking yet.
+- Speech detection is volume-based, so a noisy room can confuse it.
+
+Ideas: neural voices (Kokoro, OpenAI, ElevenLabs), barge-in, push-to-talk, choosing the mic, and
+Linux/Windows support. Pull requests are welcome.
+
+## License
+
+[MIT](LICENSE)
