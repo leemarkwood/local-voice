@@ -44,7 +44,11 @@ SILENCE_MS = int(os.environ.get("VOICE_SILENCE_MS", "1000"))  # pause that ends 
 MAX_LISTEN_S = float(os.environ.get("VOICE_MAX_LISTEN_S", "120"))
 START_TIMEOUT_S = float(os.environ.get("VOICE_START_TIMEOUT_S", "20"))  # wait this long for you to start
 CHIME = os.environ.get("VOICE_CHIME", "tone")                # "tone", a sound file path, or "off"
-MIC_IDLE_S = float(os.environ.get("VOICE_MIC_IDLE_S", "60"))  # keep the mic open this long between turns
+MIC_IDLE_S = float(os.environ.get("VOICE_MIC_IDLE_S", "600"))  # close the mic after this long with no converse call
+IDLE_LISTEN_S = float(os.environ.get("VOICE_IDLE_LISTEN_S", "300"))  # one quiet listen lasts up to this long
+WAKE_WORD = os.environ.get("VOICE_WAKE_WORD", "").strip()    # e.g. "Jarvis"; empty = no wake word
+END_PHRASES = [p.strip().lower() for p in
+               os.environ.get("VOICE_END_PHRASES", "end voice").split(",") if p.strip()]
 LANGUAGE = os.environ.get("VOICE_LANGUAGE", "en")
 INPUT_DEVICE = os.environ.get("VOICE_INPUT_DEVICE", "")       # part of a mic's name; empty = system default
 VAD_LEVEL = int(os.environ.get("VOICE_VAD_AGGRESSIVENESS", "2"))  # 0 (lenient) .. 3 (strict)
@@ -87,7 +91,8 @@ def _warm_whisper():
 def transcribe(audio: np.ndarray) -> str:
     import mlx_whisper
     _whisper_ready.wait(timeout=600)
-    kwargs = {"initial_prompt": STT_PROMPT} if STT_PROMPT else {}
+    prompt = ", ".join(p for p in (WAKE_WORD, STT_PROMPT) if p)
+    kwargs = {"initial_prompt": prompt} if prompt else {}
     result = mlx_whisper.transcribe(audio, path_or_hf_repo=STT_MODEL, language=LANGUAGE,
                                     condition_on_previous_text=False, **kwargs)
     return (result.get("text") or "").strip()
@@ -275,7 +280,7 @@ class Mic:
 MIC = Mic()
 
 
-def listen(max_s: float, start_timeout_s: float, silence_ms: int):
+def listen(max_s: float, start_timeout_s: float, silence_ms: int, ring: bool = True):
     """Chime, then record until the speaker pauses for `silence_ms`.
 
     Returns (audio, status), status being "ok", "no_speech" or "silent_mic".
@@ -292,7 +297,8 @@ def listen(max_s: float, start_timeout_s: float, silence_ms: int):
     timeline: list[str] = []
 
     MIC.drain()  # drop anything recorded while we were speaking
-    chime()
+    if ring:
+        chime()
     chime_blocks = MIC.blocks.qsize()  # audio captured while the chime played
     t0 = time.monotonic()
     n = 0
@@ -343,8 +349,45 @@ def listen(max_s: float, start_timeout_s: float, silence_ms: int):
 
 
 # ---- MCP tools --------------------------------------------------------------
+def _words(text: str) -> list[str]:
+    import re
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def _is_end(text: str) -> bool:
+    """True when an end phrase is (nearly) the whole utterance, as whole words,
+    so "fix the backend voice handler" doesn't end voice mode."""
+    words = _words(text)
+    padded = " " + " ".join(words) + " "
+    for phrase in END_PHRASES:
+        pw = _words(phrase)
+        if pw and f" {' '.join(pw)} " in padded and len(words) <= len(pw) + 3:
+            return True
+    return False
+
+
+def _strip_wake_word(text: str) -> str | None:
+    """Text after the wake word if it's said near the start ("Jarvis, ...", "hey Jarvis ..."), else None."""
+    if not WAKE_WORD:
+        return text
+    wake = _words(WAKE_WORD)
+    words = text.split()
+    norm = [("".join(_words(w)) or "") for w in words]
+    for i in range(0, min(3, len(norm))):
+        if norm[i:i + len(wake)] == wake:
+            return " ".join(words[i + len(wake):]).lstrip(" ,.!?") or ""
+    return None
+
+
+END_RESULT = ("(The user said \"end voice\". Voice mode is over: say a very short goodbye with "
+              "wait_for_response=false, then continue in text only. Don't call converse again "
+              "unless the user asks for voice mode.)")
+KEEP_LISTENING = ("(No reply yet. Voice mode stays on until the user says \"end voice\". Call converse "
+                  "with an empty message to keep listening quietly. Don't speak or re-ask.)")
+
+
 @mcp.tool()
-async def converse(message: str, wait_for_response: bool = True,
+async def converse(message: str = "", wait_for_response: bool = True,
                    listen_duration_max: float | None = None,
                    voice: str | None = None) -> str:
     """Speak `message` aloud to the user and, by default, listen for their spoken reply.
@@ -353,40 +396,64 @@ async def converse(message: str, wait_for_response: bool = True,
     and act on it. Keep spoken messages short and conversational (no markdown, code
     or long lists; summarise instead). Ask one thing at a time.
 
-    Set wait_for_response=false to narrate progress without listening.
-    If the user says something like "stop voice mode" or "goodbye", end the
-    conversation and go back to text.
+    Voice mode stays on until the user says "end voice". Call with an empty message
+    to keep listening quietly (no speech, no chime) while waiting for the user; when
+    a wake word is configured, a quiet listen only responds to speech that starts
+    with it. Set wait_for_response=false to narrate progress without listening.
     """
     async with _lock:
         loop = asyncio.get_running_loop()
+        quiet = not message.strip()
         try:
             if wait_for_response:  # open the mic first, so any headset mode switch happens now
                 await loop.run_in_executor(None, MIC.open)
-            if message:
+            if not quiet:
                 await loop.run_in_executor(None, speak, message, voice, None)
             if not wait_for_response:
                 return "Spoken."
-            audio, status = await loop.run_in_executor(
-                None, listen, listen_duration_max or MAX_LISTEN_S, START_TIMEOUT_S, SILENCE_MS)
+
+            deadline = time.monotonic() + (IDLE_LISTEN_S if quiet else START_TIMEOUT_S)
+            ring = not quiet
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return KEEP_LISTENING
+                audio, status = await loop.run_in_executor(
+                    None, listen, listen_duration_max or MAX_LISTEN_S, remaining, SILENCE_MS, ring)
+                ring = False
+                if status == "silent_mic":
+                    if not quiet:
+                        await loop.run_in_executor(
+                            None, speak, "I can't hear anything from your microphone. It may be muted.", voice, None)
+                    return ("(No reply: the microphone is sending complete silence, so it's probably muted, "
+                            "asleep or disconnected. Tell the user in text, then call converse with an empty "
+                            "message to keep listening.)")
+                if audio is None:
+                    continue  # a noise, not speech: keep listening until the deadline
+                text = await loop.run_in_executor(None, transcribe, audio)
+                log("heard:", text)
+                if not any(ch.isalnum() for ch in text):  # e.g. "!" from a cough or breath
+                    continue
+                if _is_end(text):
+                    MIC.close()
+                    return END_RESULT
+                if quiet and WAKE_WORD:
+                    rest = _strip_wake_word(text)
+                    if rest is None:
+                        log("ignored (no wake word):", text)
+                        continue
+                    if not rest.strip():
+                        return (f"(The user said the wake word \"{WAKE_WORD}\" on its own. Reply with a "
+                                "short acknowledgement like \"Yes?\" and listen for their request.)")
+                    text = rest
+                return f"User said: {text}"
         except Exception as e:
             MIC.close()
             return (f"Microphone error: {e}. The app running Claude Code may need "
                     "microphone permission (System Settings > Privacy & Security > Microphone).")
         finally:
-            if wait_for_response:
+            if wait_for_response and MIC.stream is not None:
                 MIC.close_later()
-        if status == "silent_mic":
-            await loop.run_in_executor(
-                None, speak, "I can't hear anything from your microphone. It may be muted.", voice, None)
-            return ("(no response: the microphone is sending complete silence. It is probably "
-                    "muted, asleep or disconnected. Tell the user in text and wait.)")
-        if audio is None:
-            return "(no response: the user didn't say anything)"
-        text = await loop.run_in_executor(None, transcribe, audio)
-        log("heard:", text)
-        if not any(ch.isalnum() for ch in text):  # e.g. "!" or "..." from a cough or breath
-            return "(no response: speech was not understood)"
-        return f"User said: {text}"
 
 
 @mcp.tool()

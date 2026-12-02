@@ -12,7 +12,7 @@ You:    🎙 "Add a dark mode toggle to the settings page."
 Claude: 🔊 "On it. I'll update the settings component and the theme file."
         …edits files, runs tests…
 Claude: 🔊 "Done. The toggle is in, and all 42 tests pass. Want me to commit it?"
-You:    🎙 "Yes, then stop voice mode."
+You:    🎙 "Yes, then end voice."
 ```
 
 It's a small local [MCP](https://modelcontextprotocol.io) server (about 170 lines of Python) inspired
@@ -25,6 +25,9 @@ by [VoiceMode](https://github.com/mbailey/voicemode).
   Speech uses [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), a natural-sounding neural voice that also
   runs on your Mac. No audio or text goes to any cloud speech service and no API keys are needed.
 - **Natural turn-taking.** A chime tells you it's listening; a short pause ends your turn.
+- **Always on until you say "end voice".** Silence never ends voice mode; Claude just keeps listening quietly.
+- **Optional wake word.** While Claude is idle, it can ignore everything that doesn't start with your
+  wake word, so talking to someone else or a call in the background isn't taken as an instruction.
 - **`/converse` command** that puts Claude Code into voice mode: short spoken replies, progress
   updates before long tasks, and spoken questions when it needs a decision.
 - **Zero setup for dependencies.** [`uv`](https://docs.astral.sh/uv/) installs everything on first run,
@@ -79,7 +82,10 @@ access for the app running Claude Code (Terminal, iTerm, the Claude app, …). A
 
 > The first reply of each session can take a few seconds while Whisper loads.
 
-To stop, say **"stop voice mode"** or **"goodbye"**.
+Voice mode stays on until you say **"end voice"**. If you go quiet, Claude keeps listening without
+speaking or chiming. To set a wake word, add `"VOICE_WAKE_WORD": "Jarvis"` (or any word) to the `env`
+block of `~/.claude/settings.json`; then, while Claude is idle, start with "Jarvis, …". Answers to
+Claude's own questions never need the wake word.
 
 ## How it works
 
@@ -89,6 +95,10 @@ The server exposes one main tool to Claude:
 |---|---|
 | `converse(message, wait_for_response=true, listen_duration_max, voice)` | Speaks `message`, plays a chime, records until you pause, transcribes, and returns what you said |
 | `list_voices()` | Lists the English macOS voices you can use |
+
+Called with an empty message, `converse` listens quietly (no speech, no chime) for up to
+`VOICE_IDLE_LISTEN_S` seconds and only accepts speech that starts with the wake word, if one is set.
+Saying "end voice" at any point ends voice mode and closes the mic.
 
 Claude treats whatever `converse` returns as your next message. With `wait_for_response=false`, it
 speaks without listening, which is useful for "I'm starting the build now" updates.
@@ -122,7 +132,10 @@ claude mcp add --scope user voice -e VOICE_TTS_VOICE=Samantha -e VOICE_SILENCE_M
 | `VOICE_LANGUAGE` | `en` | Language you speak (use a multilingual model for anything other than English) |
 | `VOICE_INPUT_DEVICE` | system default | Part of a mic's name, e.g. `MacBook` or `Arctis` |
 | `VOICE_VAD_AGGRESSIVENESS` | `2` | Speech detector strictness, `0` (lenient) to `3` (strict). Raise it in noisy rooms |
-| `VOICE_MIC_IDLE_S` | `60` | How long the mic stays open between turns (see below) |
+| `VOICE_WAKE_WORD` | (none) | While Claude is idle, only respond to speech starting with this word, e.g. `Jarvis` |
+| `VOICE_END_PHRASES` | `end voice` | Comma-separated phrases that end voice mode |
+| `VOICE_IDLE_LISTEN_S` | `300` | Length of one quiet listen before Claude starts another |
+| `VOICE_MIC_IDLE_S` | `600` | Close the mic if Claude hasn't listened for this long, e.g. during a long task (see below) |
 | `VOICE_CHIME` | `tone` | Sound when listening starts: `tone`, a sound file path, or `off` |
 
 **Using the macOS voices instead:** set `VOICE_TTS_ENGINE=say`. The "Premium" and "Enhanced" macOS voices sound far more natural than the standard ones. Download them in
@@ -144,7 +157,7 @@ System Settings → Accessibility → Spoken Content → System voice → Manage
 - **Wireless or USB gaming headsets** switch into a lower-quality "chat" mode when a mic is opened.
   local-voice opens the mic before it speaks and keeps it open between turns, so this switch doesn't
   swallow the chime or your first words. While it's open you'll see the orange mic indicator, and it
-  closes after `VOICE_MIC_IDLE_S` seconds of no conversation.
+  closes when you say "end voice", or after `VOICE_MIC_IDLE_S` seconds without a turn.
 - **It keeps listening after I stop.** Background noise is being read as speech. Use a headset or move somewhere quieter.
 - **`voice` shows "Failed to connect".** Run `claude mcp list` and check that the path to
   `voice_server.py` is correct. Start the server by hand to see errors:
