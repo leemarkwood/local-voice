@@ -1,6 +1,6 @@
 {
   "name": "local-voice",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Hands-free voice conversations with Claude Code: speaks to you, listens for your reply, fully local (macOS speech + on-device Whisper).",
   "author": {
     "name": "leemarkwood",
