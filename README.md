@@ -110,12 +110,16 @@ claude mcp add --scope user voice -e VOICE_TTS_VOICE=Samantha -e VOICE_SILENCE_M
 |---|---|---|
 | `VOICE_TTS_VOICE` | `Daniel` | macOS voice. Run `say -v '?'` to list them |
 | `VOICE_TTS_RATE` | `190` | Speaking rate in words per minute |
-| `VOICE_SILENCE_MS` | `1500` | How long a pause ends your turn (ms) |
+| `VOICE_SILENCE_MS` | `1000` | How long a pause ends your turn (ms). `700` feels snappy |
 | `VOICE_START_TIMEOUT_S` | `20` | How long to wait for you to start talking |
 | `VOICE_MAX_LISTEN_S` | `120` | Longest single reply (seconds) |
-| `VOICE_STT_MODEL` | `mlx-community/whisper-large-v3-turbo` | Whisper model. `mlx-community/whisper-small-mlx` is faster but less accurate |
-| `VOICE_LANGUAGE` | `en` | Language you speak |
-| `VOICE_CHIME` | `/System/Library/Sounds/Tink.aiff` | Sound played when listening starts (empty to turn off) |
+| `VOICE_STT_MODEL` | `mlx-community/whisper-small.en-mlx` | Whisper model. `mlx-community/whisper-large-v3-turbo` handles accents and other languages better but is about 3× slower |
+| `VOICE_STT_PROMPT` | (none) | Words to expect, to help with names and jargon, e.g. `Laravel, php artisan, Website Platform` |
+| `VOICE_LANGUAGE` | `en` | Language you speak (use a multilingual model for anything other than English) |
+| `VOICE_INPUT_DEVICE` | system default | Part of a mic's name, e.g. `MacBook` or `Arctis` |
+| `VOICE_VAD_AGGRESSIVENESS` | `2` | Speech detector strictness, `0` (lenient) to `3` (strict). Raise it in noisy rooms |
+| `VOICE_MIC_IDLE_S` | `60` | How long the mic stays open between turns (see below) |
+| `VOICE_CHIME` | `tone` | Sound when listening starts: `tone`, a sound file path, or `off` |
 
 **Better voices:** the "Premium" and "Enhanced" macOS voices sound far more natural. Download them in
 System Settings → Accessibility → Spoken Content → System voice → Manage Voices, then set
@@ -125,7 +129,15 @@ System Settings → Accessibility → Spoken Content → System voice → Manage
 
 - **It doesn't hear me.** Check System Settings → Privacy & Security → Microphone for the app running
   Claude Code, and that the right input device is selected in System Settings → Sound.
-- **It cuts me off.** Raise `VOICE_SILENCE_MS` (try `2500`).
+- **It cuts me off.** Raise `VOICE_SILENCE_MS` (try `1500`), or lower `VOICE_VAD_AGGRESSIVENESS` to `1`.
+- **It mishears names or technical words.** List them in `VOICE_STT_PROMPT`, or try the larger
+  `mlx-community/whisper-large-v3-turbo` model.
+- **It says your microphone seems muted.** The mic is sending pure silence: check the mute button
+  on your headset, or System Settings → Sound → Input.
+- **Wireless or USB gaming headsets** switch into a lower-quality "chat" mode when a mic is opened.
+  local-voice opens the mic before it speaks and keeps it open between turns, so this switch doesn't
+  swallow the chime or your first words. While it's open you'll see the orange mic indicator, and it
+  closes after `VOICE_MIC_IDLE_S` seconds of no conversation.
 - **It keeps listening after I stop.** Background noise is being read as speech. Use a headset or move somewhere quieter.
 - **`voice` shows "Failed to connect".** Run `claude mcp list` and check that the path to
   `voice_server.py` is correct. Start the server by hand to see errors:
@@ -135,7 +147,6 @@ System Settings → Accessibility → Spoken Content → System voice → Manage
 
 - macOS on Apple Silicon only, for now.
 - You can't interrupt Claude while it's speaking yet.
-- Speech detection is volume-based, so a noisy room can confuse it.
 
 Ideas: neural voices (Kokoro, OpenAI, ElevenLabs), barge-in, push-to-talk, choosing the mic, and
 Linux/Windows support. Pull requests are welcome.
