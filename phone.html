@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Voice">
+<meta name="theme-color" content="#0e0e10">
+<title>local-voice</title>
+<style>
+  :root {
+    --bg: #0e0e10; --fg: #f2f0ea; --dim: #8a877f; --line: #26252a;
+    --accent: #d97757; --listen: #6fb38a; --think: #c9a54a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    -webkit-tap-highlight-color: transparent; }
+  main { min-height: 100%; display: flex; flex-direction: column; align-items: center;
+    padding: calc(env(safe-area-inset-top) + 16px) 20px calc(env(safe-area-inset-bottom) + 16px); }
+  header { width: 100%; max-width: 520px; display: flex; justify-content: space-between; align-items: center; }
+  h1 { font-size: 15px; font-weight: 600; letter-spacing: .02em; margin: 0; color: var(--dim); }
+  .conn { font-size: 13px; color: var(--dim); display: flex; gap: 6px; align-items: center; }
+  .conn::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #55525a; }
+  body.online .conn::before { background: var(--listen); }
+
+  .stage { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 22px;
+    margin: 9vh 0 5vh; }
+  .orb { width: 150px; height: 150px; border-radius: 50%; position: relative;
+    background: radial-gradient(circle at 35% 30%, #3a3940, #1b1a1f 70%);
+    box-shadow: 0 0 0 1px var(--line) inset; transition: background .4s, box-shadow .4s, transform .4s; }
+  .orb::after { content: ""; position: absolute; inset: -14px; border-radius: 50%;
+    border: 2px solid transparent; transition: border-color .4s; }
+  [data-state="speaking"] .orb { background: radial-gradient(circle at 35% 30%, #f0a27f, var(--accent) 70%);
+    animation: talk 1.1s ease-in-out infinite; }
+  [data-state="listening"] .orb { background: radial-gradient(circle at 35% 30%, #9ad3ae, var(--listen) 70%); }
+  [data-state="listening"] .orb::after { border-color: var(--listen); animation: ring 1.8s ease-out infinite; }
+  [data-state="thinking"] .orb, [data-state="working"] .orb {
+    background: radial-gradient(circle at 35% 30%, #e6c978, var(--think) 70%); animation: breathe 2.2s ease-in-out infinite; }
+  @keyframes talk { 50% { transform: scale(1.06); } }
+  @keyframes breathe { 50% { transform: scale(.94); opacity: .85; } }
+  @keyframes ring { from { transform: scale(.9); opacity: 1; } to { transform: scale(1.25); opacity: 0; } }
+
+  #state { font-size: 18px; text-align: center; min-height: 1.5em; max-width: 320px; }
+  #hint { font-size: 14px; color: var(--dim); text-align: center; max-width: 320px; margin: -10px 0 0; }
+  button { font: inherit; font-weight: 600; color: var(--bg); background: var(--fg); border: 0;
+    border-radius: 999px; padding: 14px 44px; }
+  button:active { transform: scale(.97); }
+
+  ol { list-style: none; margin: 0; padding: 0; width: 100%; max-width: 520px;
+    display: flex; flex-direction: column; gap: 10px; }
+  li { padding: 10px 14px; border-radius: 16px; max-width: 85%; white-space: pre-wrap; }
+  li.claude { background: #1d1c21; align-self: flex-start; border-bottom-left-radius: 4px; }
+  li.you { background: #2a2620; color: #f5dccf; align-self: flex-end; border-bottom-right-radius: 4px; }
+</style>
+</head>
+<body data-state="start">
+<main>
+  <header><h1>local-voice</h1><span class="conn" id="conn">offline</span></header>
+  <section class="stage">
+    <div class="orb" aria-hidden="true"></div>
+    <div id="state" role="status" aria-live="polite">Talk to Claude Code from your phone</div>
+    <p id="hint"></p>
+    <button id="start">Start</button>
+  </section>
+  <ol id="log"></ol>
+</main>
+<script>
+"use strict";
+// Mic audio goes to the Mac as 16 kHz 16-bit mono PCM. Speech comes back as
+// binary messages: a 4-byte little-endian sample rate, then 16-bit PCM.
+const RATE = 16000;
+const LABELS = {
+  start: "Talk to Claude Code from your phone",
+  offline: "Waiting for voice mode on your Mac…",
+  idle: "Connected. Waiting for Claude…",
+  speaking: "Claude is speaking",
+  listening: "Listening…",
+  thinking: "Transcribing…",
+  working: "Claude is working…",
+  ended: "Voice mode ended",
+  denied: "This link isn't valid any more",
+  notoken: "Open this page with the link Claude gave you",
+};
+const HINTS = {
+  offline: "Type /converse in Claude Code (or from the Claude app). This page connects on its own.",
+  ended: "It reconnects when voice mode starts again.",
+  denied: "Ask Claude for the phone link again.",
+};
+const $ = (id) => document.getElementById(id);
+
+let token = location.hash.slice(1);
+if (token) localStorage.setItem("lv-token", token); else token = localStorage.getItem("lv-token") || "";
+
+let ctx = null, micStream = null, workletAdded = false, ws = null, denied = false;
+let started = false, nextTime = 0, wakeLock = null;
+
+function setState(s) {
+  document.body.dataset.state = s;
+  $("state").textContent = LABELS[s] || s;
+  $("hint").textContent = HINTS[s] || "";
+}
+
+function addLog(who, text) {
+  const li = document.createElement("li");
+  li.className = who;
+  li.textContent = text;
+  $("log").prepend(li);
+  while ($("log").children.length > 40) $("log").lastChild.remove();
+}
+
+const WORKLET = `class Tap extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+}
+registerProcessor("tap", Tap);`;
+
+// Downsample from the device rate (usually 48 kHz) to 16 kHz by averaging.
+let acc = 0, sum = 0, cnt = 0;
+const out = new Int16Array(1600); // 100 ms per message
+let outN = 0;
+function onMic(buf) {
+  if (!ws || ws.readyState !== WebSocket.OPEN || denied) return;
+  const step = ctx.sampleRate / RATE;
+  for (let i = 0; i < buf.length; i++) {
+    sum += buf[i]; cnt++; acc += 1;
+    if (acc >= step) {
+      acc -= step;
+      const v = Math.max(-1, Math.min(1, sum / cnt));
+      out[outN++] = v * 32767;
+      sum = 0; cnt = 0;
+      if (outN === out.length) { ws.send(out.buffer.slice(0)); outN = 0; }
+    }
+  }
+}
+
+function play(data) {
+  const sr = new DataView(data).getUint32(0, true);
+  const pcm = new Int16Array(data, 4, (data.byteLength - 4) >> 1);
+  if (!pcm.length) return;
+  const buffer = ctx.createBuffer(1, pcm.length, sr);
+  const ch = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const node = ctx.createBufferSource();
+  node.buffer = buffer;
+  node.connect(ctx.destination);
+  const t = Math.max(ctx.currentTime + 0.05, nextTime);
+  node.start(t);
+  nextTime = t + buffer.duration;
+}
+
+function send(obj) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); }
+
+function connect() {
+  if (denied || (ws && ws.readyState <= WebSocket.OPEN)) return;
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    send({ type: "hello", token });
+    document.body.classList.add("online");
+    $("conn").textContent = "connected";
+  };
+  ws.onmessage = (e) => {
+    if (typeof e.data !== "string") return play(e.data);
+    const m = JSON.parse(e.data);
+    if (m.type === "status") setState(m.state);
+    else if (m.type === "claude") addLog("claude", m.text);
+    else if (m.type === "you") addLog("you", m.text);
+    else if (m.type === "end") {
+      const wait = Math.max(0, (nextTime - ctx.currentTime) * 1000) + 80;
+      setTimeout(() => send({ type: "played", id: m.id }), wait);
+    } else if (m.type === "denied") { denied = true; setState("denied"); }
+  };
+  ws.onclose = () => {
+    document.body.classList.remove("online");
+    $("conn").textContent = "offline";
+    if (denied) return;
+    if (document.body.dataset.state !== "ended") setState("offline");
+    setTimeout(connect, 2000);
+  };
+}
+
+async function openMic() {
+  if (micStream && micStream.getAudioTracks().some((t) => t.readyState === "live")) return;
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  });
+  if (!workletAdded) {
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+    await ctx.audioWorklet.addModule(url);
+    workletAdded = true;
+  }
+  const tap = new AudioWorkletNode(ctx, "tap");
+  tap.port.onmessage = (e) => onMic(e.data);
+  ctx.createMediaStreamSource(micStream).connect(tap);
+  tap.connect(ctx.destination); // outputs silence; keeps the node running
+}
+
+async function requestWakeLock() {
+  try { if ("wakeLock" in navigator && !wakeLock) {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } } catch (_) { /* not supported or not allowed: the screen may lock */ }
+}
+
+async function start() {
+  if (!token) return setState("notoken");
+  try {
+    // iOS: keep playing through the speaker while the mic is on.
+    if (navigator.audioSession) navigator.audioSession.type = "play-and-record";
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+    await ctx.resume();
+    await openMic();
+    started = true;
+    $("start").hidden = true;
+    requestWakeLock();
+    if (!ws || ws.readyState > WebSocket.OPEN) setState("offline");
+    connect();
+  } catch (e) {
+    setState("start");
+    $("state").textContent = "Couldn't use the microphone";
+    $("hint").textContent = e.message + ". Allow microphone access for this site and try again.";
+  }
+}
+
+$("start").addEventListener("click", start);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !started) return;
+  requestWakeLock();
+  connect();
+  // After the phone locks, iOS suspends audio and may end the mic; a tap brings it back.
+  const micLive = micStream && micStream.getAudioTracks().some((t) => t.readyState === "live");
+  if (ctx.state !== "running" || !micLive) {
+    ctx.resume().catch(() => {});
+    $("start").textContent = "Resume";
+    $("start").hidden = false;
+  }
+});
+if (!token) setState("notoken");
+</script>
+</body>
+</html>
